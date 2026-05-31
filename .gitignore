@@ -1,0 +1,50 @@
+# Generated context files
+AI_CONTEXT.md
+BALANCE_CONTEXT.md
+
+# Python cache and environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Godot generated/imported files
+.godot/
+.import/
+*.import
+export_presets.cfg
+
+# AI agent workspaces
+.claude/
+.codex/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Secrets and local environment
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
+secrets.*
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
