@@ -47,97 +47,71 @@ ASSIGNMENT_RE = re.compile(
 )
 DICT_ENTRY_RE = re.compile(r"^[\"']?([A-Za-z_][A-Za-z0-9_]*)[\"']?\s*:\s*(.+)$")
 
-BALANCE_CATEGORIES: List[Tuple[str, Tuple[str, ...]]] = [
-    (
-        "Core Stats",
-        (
-            "hp",
-            "health",
-            "stamina",
-            "ult",
-            "mana",
-            "level",
-            "xp",
-            "speed",
-            "crit",
-            "defense",
-            "armor",
-            "attack",
-            "damage",
-            "dmg",
-            "atk",
-            "technique",
-        ),
-    ),
-    (
-        "Skills / Timings",
-        (
-            "cooldown",
-            "cd",
-            "duration",
-            "interval",
-            "delay",
-            "windup",
-            "recovery",
-            "cast",
-            "stun",
-            "slow",
-            "bleed",
-            "poison",
-            "burn",
-            "dps",
-            "dot",
-        ),
-    ),
-    (
-        "Economy / Rewards",
-        (
-            "price",
-            "cost",
-            "gold",
-            "coin",
-            "reward",
-            "drop",
-            "rarity",
-            "shop",
-            "gacha",
-            "gem",
-            "blood",
-            "fish",
-        ),
-    ),
-    (
-        "Spawning / Floors",
-        (
-            "spawn",
-            "floor",
-            "wave",
-            "count",
-            "swarm",
-            "room",
-            "chest",
-            "boss",
-            "enemy",
-        ),
-    ),
-    (
-        "Movement / Ranges",
-        (
-            "range",
-            "radius",
-            "distance",
-            "knockback",
-            "dash",
-            "blink",
-            "push",
-            "pull",
-        ),
-    ),
-]
+DEFAULT_CATEGORIES_FILENAME = "balance_categories.default.json"
+PROJECT_CONFIG_FILENAME = ".distiller.json"
 
-BALANCE_KEYWORDS = tuple(
-    keyword for _, keywords in BALANCE_CATEGORIES for keyword in keywords
-)
+BalanceCategories = List[Tuple[str, Tuple[str, ...]]]
+
+
+def _tool_dir() -> Path:
+    return Path(__file__).resolve().parent
+
+
+def load_default_balance_categories() -> BalanceCategories:
+    config_path = _tool_dir() / DEFAULT_CATEGORIES_FILENAME
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    return [(category["name"], tuple(category["keywords"])) for category in data["categories"]]
+
+
+def load_project_config(
+    root: Path, log: Optional[Callable[[str], None]] = None
+) -> Dict[str, object]:
+    config_path = root / PROJECT_CONFIG_FILENAME
+    if not config_path.exists():
+        return {}
+    try:
+        return json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        if log:
+            log(f"{PROJECT_CONFIG_FILENAME} の読み込みに失敗、デフォルト設定のみで続行: {exc}")
+        return {}
+
+
+def get_pinned_scripts(root: Path, log: Optional[Callable[[str], None]] = None) -> List[str]:
+    overrides = load_project_config(root, log=log)
+    return list(overrides.get("pinned_scripts", []))
+
+
+def build_reference_counts(context: ProjectContext) -> Dict[str, int]:
+    counts: Dict[str, int] = {}
+    for script in context.scripts:
+        for dependency in script.dependencies:
+            counts[dependency] = counts.get(dependency, 0) + 1
+    return counts
+
+
+def build_balance_categories(
+    root: Path, log: Optional[Callable[[str], None]] = None
+) -> BalanceCategories:
+    categories: List[Tuple[str, List[str]]] = [
+        (name, list(keywords)) for name, keywords in load_default_balance_categories()
+    ]
+    overrides = load_project_config(root, log=log)
+
+    for extra in overrides.get("add_categories", []):
+        categories.append((extra["name"], list(extra.get("keywords", []))))
+
+    for category_name, extra_keywords in overrides.get("add_keywords", {}).items():
+        for name, keywords in categories:
+            if name == category_name:
+                keywords.extend(extra_keywords)
+                break
+
+    exclude = set(overrides.get("exclude_keywords", []))
+    if exclude:
+        categories = [(name, [kw for kw in keywords if kw not in exclude]) for name, keywords in categories]
+
+    return [(name, tuple(keywords)) for name, keywords in categories]
 
 BALANCE_UI_NOISE_HINTS = (
     "color(",
@@ -169,6 +143,8 @@ class ScriptInfo:
     class_name: Optional[str] = None
     extends: Optional[str] = None
     signals: List[str] = field(default_factory=list)
+    emits: List[str] = field(default_factory=list)
+    connects: List[str] = field(default_factory=list)
     exports: List[str] = field(default_factory=list)
     functions: List[str] = field(default_factory=list)
     dependencies: List[str] = field(default_factory=list)
@@ -277,9 +253,46 @@ def parse_attrs(text: str) -> Dict[str, str]:
 
 
 def clean_code_line(line: str) -> str:
-    if "#" in line:
-        return line.split("#", 1)[0].rstrip()
+    quote_char: Optional[str] = None
+    for index, char in enumerate(line):
+        if quote_char:
+            if char == quote_char:
+                quote_char = None
+            continue
+        if char in ("'", '"'):
+            quote_char = char
+            continue
+        if char == "#":
+            return line[:index].rstrip()
     return line.rstrip()
+
+
+def iter_code_lines(text: str) -> Iterable[Tuple[int, str]]:
+    """(line_no, line)を返す。三重引用符文字列("\"\"\"..."\"\"\"'''...''')の内部は
+    コードとして評価しないよう、開始行以降を空行としてスキップする。"""
+    in_triple: Optional[str] = None
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        line = raw_line
+        if in_triple:
+            close_at = line.find(in_triple)
+            if close_at == -1:
+                continue
+            line = line[close_at + 3:]
+            in_triple = None
+
+        for triple in ('"""', "'''"):
+            start_at = line.find(triple)
+            if start_at == -1:
+                continue
+            remainder = line[start_at + 3:]
+            close_at = remainder.find(triple)
+            if close_at != -1:
+                continue
+            line = line[:start_at]
+            in_triple = triple
+            break
+
+        yield line_no, line
 
 
 def unique_preserve(values: Iterable[str]) -> List[str]:
@@ -346,10 +359,12 @@ def parse_project_godot(root: Path) -> Tuple[Optional[str], Optional[str], List[
 def parse_script(root: Path, path: Path) -> ScriptInfo:
     info = ScriptInfo(path=path_to_res(root, path))
     dependencies: List[str] = []
+    emits: List[str] = []
+    connects: List[str] = []
     text = read_text(path)
     info.line_count = len(text.splitlines())
 
-    for raw_line in text.splitlines():
+    for _line_no, raw_line in iter_code_lines(text):
         line = clean_code_line(raw_line).strip()
         if not line:
             continue
@@ -381,10 +396,32 @@ def parse_script(root: Path, path: Path) -> ScriptInfo:
         for dep_match in re.finditer(r"\b(?:preload|load)\(\s*[\"'](res://[^\"']+)[\"']\s*\)", line):
             dependencies.append(dep_match.group(1))
 
+        for emit_match in re.finditer(r"\bemit_signal\(\s*[\"'](\w+)[\"']", line):
+            emits.append(emit_match.group(1))
+
+        for connect_match in re.finditer(r"\bconnect\(\s*[\"'](\w+)[\"']", line):
+            connects.append(connect_match.group(1))
+
     info.signals = unique_preserve(info.signals)
     info.exports = unique_preserve(info.exports)
     info.functions = unique_preserve(info.functions)
     info.dependencies = unique_preserve(dependencies)
+
+    # Godot 4 native `signal_name.emit(...)` syntax. Cross-checked against this
+    # script's own declared signal names (not a string literal) so we only
+    # report identifiers that are statically known to be signals here, not any
+    # ".emit()" call on an arbitrary object.
+    declared_signal_names = {re.match(r"^\w+", sig).group(0) for sig in info.signals}
+    if declared_signal_names:
+        for _line_no, raw_line in iter_code_lines(text):
+            line = clean_code_line(raw_line).strip()
+            for native_emit_match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\.emit\(", line):
+                name = native_emit_match.group(1)
+                if name in declared_signal_names:
+                    emits.append(name)
+
+    info.emits = unique_preserve(emits)
+    info.connects = unique_preserve(connects)
     return info
 
 
@@ -503,16 +540,16 @@ def parse_json_file(root: Path, path: Path) -> JsonInfo:
     return JsonInfo(path=path_to_res(root, path), summary=type(data).__name__)
 
 
-def category_for_text(text: str) -> Optional[str]:
+def category_for_text(text: str, categories: BalanceCategories) -> Optional[str]:
     haystack = text.lower()
-    for category, keywords in BALANCE_CATEGORIES:
+    for category, keywords in categories:
         if any(keyword in haystack for keyword in keywords):
             return category
     return None
 
 
-def balance_category_for(name: str, raw: str) -> Optional[str]:
-    return category_for_text(name) or category_for_text(raw)
+def balance_category_for(name: str, raw: str, categories: BalanceCategories) -> Optional[str]:
+    return category_for_text(name, categories) or category_for_text(raw, categories)
 
 
 def should_skip_balance_line(category: str, raw: str) -> bool:
@@ -565,11 +602,12 @@ def maybe_balance_entry(
     name: str,
     value: str,
     raw: str,
+    categories: BalanceCategories,
 ) -> Optional[BalanceEntry]:
     if not NUMERIC_RE.search(value):
         return None
 
-    category = category_for_text(name)
+    category = category_for_text(name, categories)
     if not category:
         raw_start = raw.lstrip()
         allow_raw_category = (
@@ -579,7 +617,7 @@ def maybe_balance_entry(
         )
         if not allow_raw_category:
             return None
-        category = category_for_text(raw)
+        category = category_for_text(raw, categories)
     if not category:
         return None
     if should_skip_balance_line(category, raw):
@@ -596,9 +634,15 @@ def maybe_balance_entry(
     )
 
 
-def extract_balance_entries_from_text(root: Path, path: Path, source_type: str) -> List[BalanceEntry]:
+def extract_balance_entries_from_text(
+    root: Path, path: Path, source_type: str, categories: BalanceCategories
+) -> List[BalanceEntry]:
     entries: List[BalanceEntry] = []
-    for line_no, raw_line in enumerate(read_text(path).splitlines(), start=1):
+    text = read_text(path)
+    line_source = iter_code_lines(text) if source_type == "script" else enumerate(
+        text.splitlines(), start=1
+    )
+    for line_no, raw_line in line_source:
         raw = raw_line.strip()
         if not raw or raw.startswith("#") or raw.startswith(";"):
             continue
@@ -618,6 +662,7 @@ def extract_balance_entries_from_text(root: Path, path: Path, source_type: str) 
                 name=assignment.group(1),
                 value=assignment.group(2),
                 raw=raw,
+                categories=categories,
             )
             if entry:
                 entries.append(entry)
@@ -633,6 +678,7 @@ def extract_balance_entries_from_text(root: Path, path: Path, source_type: str) 
                 name=dict_entry.group(1),
                 value=dict_entry.group(2),
                 raw=raw,
+                categories=categories,
             )
             if entry:
                 entries.append(entry)
@@ -646,17 +692,18 @@ def walk_json_balance(
     value: object,
     key_path: str,
     entries: List[BalanceEntry],
+    categories: BalanceCategories,
 ) -> None:
     if isinstance(value, dict):
         for key, child in value.items():
             child_path = f"{key_path}.{key}" if key_path else str(key)
-            walk_json_balance(root, path, child, child_path, entries)
+            walk_json_balance(root, path, child, child_path, entries, categories)
     elif isinstance(value, list):
         for idx, child in enumerate(value[:200]):
             child_path = f"{key_path}[{idx}]"
-            walk_json_balance(root, path, child, child_path, entries)
+            walk_json_balance(root, path, child, child_path, entries, categories)
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        category = balance_category_for(key_path, str(value))
+        category = balance_category_for(key_path, str(value), categories)
         if category:
             entries.append(
                 BalanceEntry(
@@ -671,26 +718,30 @@ def walk_json_balance(
             )
 
 
-def extract_balance_entries_from_json(root: Path, path: Path) -> List[BalanceEntry]:
+def extract_balance_entries_from_json(
+    root: Path, path: Path, categories: BalanceCategories
+) -> List[BalanceEntry]:
     try:
         data = json.loads(read_text(path))
     except json.JSONDecodeError:
         return []
     entries: List[BalanceEntry] = []
-    walk_json_balance(root, path, data, "", entries)
+    walk_json_balance(root, path, data, "", entries, categories)
     return entries
 
 
-def collect_balance_entries(root: Path, log: Optional[Callable[[str], None]] = None) -> List[BalanceEntry]:
+def collect_balance_entries(
+    root: Path, categories: BalanceCategories, log: Optional[Callable[[str], None]] = None
+) -> List[BalanceEntry]:
     entries: List[BalanceEntry] = []
     for path in sorted(iter_project_files(root)):
         try:
             if path.suffix == SCRIPT_SUFFIX:
-                entries.extend(extract_balance_entries_from_text(root, path, "script"))
+                entries.extend(extract_balance_entries_from_text(root, path, "script", categories))
             elif path.suffix in RESOURCE_SUFFIXES:
-                entries.extend(extract_balance_entries_from_text(root, path, "resource"))
+                entries.extend(extract_balance_entries_from_text(root, path, "resource", categories))
             elif path.suffix == DATA_SUFFIX:
-                entries.extend(extract_balance_entries_from_json(root, path))
+                entries.extend(extract_balance_entries_from_json(root, path, categories))
         except Exception as exc:
             if log:
                 log(f"Balance read failed: {path_to_res(root, path)} ({exc})")
@@ -742,10 +793,17 @@ def cap_list(values: List[str], limit: Optional[int]) -> List[str]:
 
 def level_limits(level: str) -> Dict[str, Optional[int]]:
     if level == "short":
-        return {"items": 12, "nodes": 8, "functions": 6, "details": 3, "hotspots": 5}
+        return {"items": 12, "nodes": 8, "functions": 6, "details": 3, "hotspots": 5, "signals": 5}
     if level == "medium":
-        return {"items": 40, "nodes": 25, "functions": 20, "details": 12, "hotspots": 10}
-    return {"items": None, "nodes": None, "functions": None, "details": None, "hotspots": 20}
+        return {"items": 40, "nodes": 25, "functions": 20, "details": 12, "hotspots": 10, "signals": 15}
+    return {
+        "items": None,
+        "nodes": None,
+        "functions": None,
+        "details": None,
+        "hotspots": 20,
+        "signals": None,
+    }
 
 
 def count_attached_scripts(scene: SceneInfo) -> int:
@@ -768,7 +826,9 @@ def ordered_scenes_for_context(context: ProjectContext) -> List[SceneInfo]:
     return sorted(context.scenes, key=scene_key)
 
 
-def ordered_scripts_for_context(context: ProjectContext, hotspot_limit: int) -> List[ScriptInfo]:
+def ordered_scripts_for_context(
+    context: ProjectContext, hotspot_limit: int, pinned_scripts: Optional[List[str]] = None
+) -> List[ScriptInfo]:
     scripts_by_path = {script.path: script for script in context.scripts}
     ordered: List[ScriptInfo] = []
     seen = set()
@@ -782,6 +842,9 @@ def ordered_scripts_for_context(context: ProjectContext, hotspot_limit: int) -> 
     for autoload in context.autoloads:
         add_path(autoload.path)
 
+    for path in pinned_scripts or []:
+        add_path(path)
+
     for scene in ordered_scenes_for_context(context):
         if scene.path != context.main_scene:
             continue
@@ -789,6 +852,15 @@ def ordered_scripts_for_context(context: ProjectContext, hotspot_limit: int) -> 
             if node.script:
                 add_path(node.script)
         break
+
+    reference_counts = build_reference_counts(context)
+    most_referenced = sorted(
+        [script for script in context.scripts if reference_counts.get(script.path, 0) > 0],
+        key=lambda script: reference_counts[script.path],
+        reverse=True,
+    )
+    for script in most_referenced[:hotspot_limit]:
+        add_path(script.path)
 
     largest_scripts = sorted(context.scripts, key=lambda script: script.line_count, reverse=True)
     for script in largest_scripts[:hotspot_limit]:
@@ -888,7 +960,8 @@ def generate_markdown(context: ProjectContext, level: str = "medium") -> str:
     lines.append("## Scripts")
     lines.append("")
     if context.scripts:
-        ordered_scripts = ordered_scripts_for_context(context, hotspot_limit)
+        pinned_scripts = get_pinned_scripts(context.root)
+        ordered_scripts = ordered_scripts_for_context(context, hotspot_limit, pinned_scripts)
         lines.append(
             "Scripts are ordered by autoloads, main scene, size hotspots, "
             "function hotspots, important scenes, then path."
@@ -965,6 +1038,33 @@ def generate_markdown(context: ProjectContext, level: str = "medium") -> str:
         lines.append("No signals found.")
     lines.append("")
 
+    lines.append("## Signal Catalog")
+    lines.append("")
+    signal_limit = limits["signals"]
+    scripts_with_signal_activity = [
+        script for script in context.scripts if script.signals or script.emits or script.connects
+    ]
+    if scripts_with_signal_activity:
+        shown = scripts_with_signal_activity[: signal_limit or len(scripts_with_signal_activity)]
+        for script in shown:
+            lines.append(f"### `{script.path}`")
+            if script.signals:
+                declared = ", ".join(f"`{name}`" for name in cap_list(script.signals, detail_limit))
+                lines.append(f"- Declares: {declared}")
+            if script.emits:
+                emitted = ", ".join(f"`{name}`" for name in cap_list(script.emits, detail_limit))
+                lines.append(f"- Emits: {emitted}")
+            if script.connects:
+                connected = ", ".join(f"`{name}`" for name in cap_list(script.connects, detail_limit))
+                lines.append(f"- Connects: {connected}")
+            lines.append("")
+        if signal_limit and len(scripts_with_signal_activity) > signal_limit:
+            lines.append(f"...and {len(scripts_with_signal_activity) - signal_limit} more scripts")
+            lines.append("")
+    else:
+        lines.append("No signal declarations, emissions, or string-literal connects found.")
+        lines.append("")
+
     if level != "short":
         graph = build_mermaid_graph(context, item_limit)
         if graph:
@@ -1014,6 +1114,7 @@ def entry_table(lines: List[str], entries: List[BalanceEntry], limit: Optional[i
 def generate_balance_markdown(
     context: ProjectContext,
     entries: List[BalanceEntry],
+    categories: BalanceCategories,
     level: str = "medium",
 ) -> str:
     limit = balance_limit_for(level)
@@ -1042,8 +1143,8 @@ def generate_balance_markdown(
     lines.append("| File | Entries | Categories |")
     lines.append("|---|---:|---|")
     for path, count in sorted(file_counts.items(), key=lambda item: item[1], reverse=True)[:20]:
-        categories = ", ".join(sorted(file_categories.get(path, set())))
-        lines.append(f"| `{md_cell(path)}` | {count} | {md_cell(categories)} |")
+        category_labels = ", ".join(sorted(file_categories.get(path, set())))
+        lines.append(f"| `{md_cell(path)}` | {count} | {md_cell(category_labels)} |")
     lines.append("")
 
     player_entries = [entry for entry in entries if entry.path == "res://scripts/player.gd"]
@@ -1082,7 +1183,7 @@ def generate_balance_markdown(
 
     lines.append("## Categories")
     lines.append("")
-    for category, _keywords in BALANCE_CATEGORIES:
+    for category, _keywords in categories:
         category_entries = [entry for entry in entries if entry.category == category]
         if not category_entries:
             continue
@@ -1267,8 +1368,9 @@ def write_outputs(
 
     if output_mode in {"balance", "both"}:
         balance_file = output_file if output_mode == "balance" else balance_output_path(context_file)
-        entries = collect_balance_entries(project_dir, log=log)
-        markdown = generate_balance_markdown(context, entries, level=level)
+        categories = build_balance_categories(project_dir, log=log)
+        entries = collect_balance_entries(project_dir, categories, log=log)
+        markdown = generate_balance_markdown(context, entries, categories, level=level)
         balance_file.parent.mkdir(parents=True, exist_ok=True)
         balance_file.write_text(markdown, encoding="utf-8")
         written.append(balance_file)

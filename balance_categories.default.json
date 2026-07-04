@@ -1,0 +1,24 @@
+{
+  "categories": [
+    {
+      "name": "Core Stats",
+      "keywords": ["hp", "health", "stamina", "ult", "mana", "level", "xp", "speed", "crit", "defense", "armor", "attack", "damage", "dmg", "atk", "technique"]
+    },
+    {
+      "name": "Skills / Timings",
+      "keywords": ["cooldown", "cd", "duration", "interval", "delay", "windup", "recovery", "cast", "stun", "slow", "bleed", "poison", "burn", "dps", "dot"]
+    },
+    {
+      "name": "Economy / Rewards",
+      "keywords": ["price", "cost", "gold", "coin", "reward", "drop", "rarity", "shop", "gacha", "gem", "blood", "fish"]
+    },
+    {
+      "name": "Spawning / Floors",
+      "keywords": ["spawn", "floor", "wave", "count", "swarm", "room", "chest", "boss", "enemy"]
+    },
+    {
+      "name": "Movement / Ranges",
+      "keywords": ["range", "radius", "distance", "knockback", "dash", "blink", "push", "pull"]
+    }
+  ]
+}

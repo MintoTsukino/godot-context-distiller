@@ -1,0 +1,10 @@
+config_version=5
+
+[application]
+
+config/name="Mini Test Project"
+run/main_scene="res://scenes/main.tscn"
+
+[autoload]
+
+GameState="*res://scripts/game_state.gd"

@@ -16,9 +16,10 @@ It extracts:
 - Scene structure from `*.tscn`
 - Attached scripts and instanced scenes/resources
 - `class_name`, `extends`, `signal`, `@export`, `func`, and `preload/load` from `*.gd`
+- `emit_signal(...)` calls and string-literal `connect(...)` calls (a "Signal Catalog" section), skipping variable-based calls it cannot resolve statically
 - Top-level JSON keys
 - Resource type and references from `*.tres` / `*.res`
-- Hotspots such as largest scripts, most functions, and largest scenes
+- Hotspots such as largest scripts, most functions, and largest scenes, plus scripts pinned or most-referenced via `.distiller.json`
 
 ### `BALANCE_CONTEXT.md`
 
@@ -75,6 +76,26 @@ python godot_context_distiller.py "D:\path\to\godot_project" --mode balance
 python godot_context_distiller.py "D:\path\to\godot_project" --mode both --level full
 ```
 
+## Project Configuration (`.distiller.json`)
+
+Balance keyword categories now live in `balance_categories.default.json` (shipped with the tool) instead of being hardcoded. To customize categories per-project without touching the tool itself, add a `.distiller.json` file to the root of the Godot project being scanned:
+
+```json
+{
+  "add_categories": [{"name": "Posture", "keywords": ["poise", "stance_gauge"]}],
+  "add_keywords": {"Core Stats": ["willpower"]},
+  "exclude_keywords": ["fish"],
+  "pinned_scripts": ["res://game/systems/combat.gd"]
+}
+```
+
+- `add_categories`: new balance categories on top of the defaults
+- `add_keywords`: extra keywords merged into an existing category by name
+- `exclude_keywords`: keywords removed from all categories (useful for words that mean something different in your project, e.g. a literal fishing minigame)
+- `pinned_scripts`: `res://` paths always listed right after autoloads in the Scripts hotspot ordering
+
+If `.distiller.json` is missing, output is identical to the tool's built-in defaults. If it exists but contains invalid JSON, the tool logs a warning and falls back to defaults instead of failing silently.
+
 ## Excluded by Default
 
 The scanner ignores:
@@ -129,9 +150,10 @@ LLMやコーディングエージェントに渡すためのプロジェクト�
 - `*.tscn` からシーン構造
 - アタッチされたスクリプト、インスタンス化されたシーン/リソース
 - `*.gd` から `class_name`、`extends`、`signal`、`@export`、`func`、`preload/load`
+- `emit_signal(...)` と文字列リテラルの `connect(...)` 呼び出し(「Signal Catalog」セクション)。変数経由で静的に解決できない呼び出しは拾いません
 - JSONのトップレベルキー
 - `.tres` / `.res` の resource type と参照
-- 巨大スクリプト、関数が多いスクリプト、巨大シーンなどのHotspots
+- 巨大スクリプト、関数が多いスクリプト、巨大シーンなどのHotspots。`.distiller.json` でピン留め・被参照数上位のスクリプトも優先表示されます
 
 ### `BALANCE_CONTEXT.md`
 
@@ -163,6 +185,26 @@ Windowsでは:
 - `Project Context`: `AI_CONTEXT.md` を生成
 - `Balance Context`: `BALANCE_CONTEXT.md` を生成
 - `Both`: 両方を生成
+
+## プロジェクト設定 (`.distiller.json`)
+
+バランスキーワードのカテゴリは、ハードコードではなく `balance_categories.default.json`(ツール同梱)から読み込まれるようになりました。ツール本体を書き換えずにプロジェクトごとにカテゴリをカスタマイズしたい場合は、解析対象のGodotプロジェクトのルートに `.distiller.json` を置いてください:
+
+```json
+{
+  "add_categories": [{"name": "Posture", "keywords": ["poise", "stance_gauge"]}],
+  "add_keywords": {"Core Stats": ["willpower"]},
+  "exclude_keywords": ["fish"],
+  "pinned_scripts": ["res://game/systems/combat.gd"]
+}
+```
+
+- `add_categories`: デフォルトに追加する新しいカテゴリ
+- `add_keywords`: 既存カテゴリ名にキーワードを追加
+- `exclude_keywords`: 全カテゴリから除外するキーワード(プロジェクト内で別の意味を持つ単語、例えば本物の釣りミニゲームがある場合の "fish" など)
+- `pinned_scripts`: Scriptsのホットスポット順序で、autoloadの直後に常に表示する `res://` パス
+
+`.distiller.json` が無ければ、出力はツール標準のデフォルトと同一になります。存在してもJSONとして不正な場合は、警告をログに出してデフォルト設定にフォールバックします(黙って無視することはありません)。
 
 ## 注意
 
